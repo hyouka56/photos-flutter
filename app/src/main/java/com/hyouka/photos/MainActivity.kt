@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -14,30 +15,44 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateSet
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
@@ -51,6 +66,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun PhotosRoot() {
     val context = LocalContext.current
@@ -59,23 +75,60 @@ private fun PhotosRoot() {
     var loading by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var album by remember { mutableStateOf<String?>(null) }
-    var opened by remember { mutableStateOf<PhotoItem?>(null) }
+    var openedIndex by remember { mutableIntStateOf(-1) }
+    val selectedIds = remember { mutableStateSetOf<Long>() }
     val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permitted = hasPhotoPermission(context)
     }
+    val deleteRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) refreshKey++
+        selectedIds.clear()
+    }
+
     LaunchedEffect(permitted, refreshKey) {
         if (permitted) {
             loading = true
             photos = withContext(Dispatchers.IO) { PhotoRepository.load(context.contentResolver) }
+            selectedIds.retainAll(photos.map { it.id }.toSet())
             loading = false
         }
     }
+
     val albums = remember(photos) { photos.map { it.album }.distinct().sortedBy { it.lowercase() } }
     val visible = remember(photos, album) { if (album == null) photos else photos.filter { it.album == album } }
-    if (opened != null) {
-        PhotoViewer(opened!!, onClose = { opened = null })
+    if (openedIndex >= 0 && openedIndex < visible.size) {
+        PhotoViewer(
+            photos = visible,
+            initialIndex = openedIndex,
+            onClose = { openedIndex = -1 }
+        )
         return
     }
+
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    var pullDistance by remember { mutableFloatStateOf(0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val refreshThreshold = with(density) { 76.dp.toPx() }
+    val refreshConnection = remember(gridState, refreshThreshold) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val atTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                if (available.y > 0f && atTop) {
+                    pullDistance = (pullDistance + available.y).coerceAtMost(refreshThreshold * 1.5f)
+                    return Offset(0f, available.y)
+                }
+                if (available.y < 0f) pullDistance = 0f
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (pullDistance >= refreshThreshold && !loading) refreshKey++
+                pullDistance = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -83,23 +136,56 @@ private fun PhotosRoot() {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Photos")
-                        Text(album ?: "All photos · newest first", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (selectedIds.isEmpty()) "Photos" else "${selectedIds.size} selected")
+                        Text(
+                            if (selectedIds.isNotEmpty()) "Choose photos to delete"
+                            else album ?: "All photos · newest first",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                navigationIcon = {
+                    if (selectedIds.isNotEmpty()) {
+                        IconButton(onClick = { selectedIds.clear() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.Collections, contentDescription = "Albums")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("All photos") }, onClick = { album = null; menu = false })
-                        albums.forEach { name ->
-                            DropdownMenuItem(text = { Text(name) }, onClick = { album = name; menu = false })
+                    if (selectedIds.isNotEmpty()) {
+                        IconButton(onClick = {
+                            val chosen = visible.filter { it.id in selectedIds }
+                            if (chosen.isNotEmpty()) {
+                                try {
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        val sender = MediaStore.createDeleteRequest(
+                                            context.contentResolver,
+                                            chosen.map { it.uri }
+                                        ).intentSender
+                                        deleteRequest.launch(IntentSenderRequest.Builder(sender).build())
+                                    } else {
+                                        chosen.forEach { context.contentResolver.delete(it.uri, null, null) }
+                                        selectedIds.clear()
+                                        refreshKey++
+                                    }
+                                } catch (_: SecurityException) {
+                                    // Android may require a system confirmation for protected media.
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete selected photos")
                         }
-                    }
-                    IconButton(onClick = { refreshKey++ }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    } else {
+                        IconButton(onClick = { menu = true }) {
+                            Icon(Icons.Default.Collections, contentDescription = "Albums")
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("All photos") }, onClick = { album = null; menu = false })
+                            albums.forEach { name ->
+                                DropdownMenuItem(text = { Text(name) }, onClick = { album = name; menu = false })
+                            }
+                        }
                     }
                 }
             )
@@ -124,25 +210,65 @@ private fun PhotosRoot() {
                     permissionRequest.launch(requested)
                 }) { Text("Allow access") }
             }
-            loading -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            loading && photos.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
             visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding).padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(if (photos.isEmpty()) "No photos found on this device" else "This album is empty")
             }
-            else -> LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(visible, key = { it.id }) { photo ->
-                    AsyncImage(
-                        model = photo.uri,
-                        contentDescription = photo.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clickable { opened = photo }
+            else -> Box(Modifier.fillMaxSize().padding(padding)) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize().nestedScroll(refreshConnection),
+                    contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(visible, key = { it.id }) { photo ->
+                        val isSelected = photo.id in selectedIds
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(1f).combinedClickable(
+                                onClick = {
+                                    if (selectedIds.isNotEmpty()) {
+                                        if (isSelected) selectedIds.remove(photo.id) else selectedIds.add(photo.id)
+                                    } else {
+                                        openedIndex = visible.indexOfFirst { it.id == photo.id }
+                                    }
+                                },
+                                onLongClick = { selectedIds.add(photo.id) }
+                            )
+                        ) {
+                            AsyncImage(
+                                model = photo.uri,
+                                contentDescription = photo.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isSelected) {
+                                Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(26.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+                if (pullDistance > 0f && !loading) {
+                    Text(
+                        "Pull down to refresh",
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -150,9 +276,44 @@ private fun PhotosRoot() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhotoViewer(photo: PhotoItem, onClose: () -> Unit) {
+private fun PhotoViewer(photos: List<PhotoItem>, initialIndex: Int, onClose: () -> Unit) {
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
+    var zoomed by remember { mutableStateOf(false) }
+    BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !zoomed
+        ) { page ->
+            ZoomablePhoto(photos[page], onZoomChanged = { zoomed = it })
+        }
+        Row(
+            Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Text(
+                photos.getOrNull(pagerState.currentPage)?.name.orEmpty(),
+                color = Color.White,
+                maxLines = 1
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${pagerState.currentPage + 1} / ${photos.size}",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomablePhoto(photo: PhotoItem, onZoomChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
     var bitmap by remember(photo.id) { mutableStateOf<Bitmap?>(null) }
     var scale by remember(photo.id) { mutableFloatStateOf(1f) }
@@ -162,8 +323,8 @@ private fun PhotoViewer(photo: PhotoItem, onClose: () -> Unit) {
         scale = (scale * zoom).coerceIn(1f, 6f)
         x += pan.x
         y += pan.y
+        onZoomChanged(scale > 1.02f)
     }
-    BackHandler(onBack = onClose)
     LaunchedEffect(photo.id) {
         val bytes = withContext(Dispatchers.IO) {
             runCatching { context.contentResolver.openInputStream(photo.uri)?.use { it.readBytes() } }.getOrNull()
@@ -176,19 +337,21 @@ private fun PhotoViewer(photo: PhotoItem, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val image = bitmap
         if (image != null) {
-            Image(image.asImageBitmap(), contentDescription = photo.name, contentScale = ContentScale.Fit,
+            Image(
+                image.asImageBitmap(),
+                contentDescription = photo.name,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().transformable(gesture).graphicsLayer(
                     scaleX = scale, scaleY = scale, translationX = x, translationY = y
-                ))
+                )
+            )
         } else {
-            AsyncImage(photo.uri, contentDescription = photo.name, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().transformable(gesture))
-        }
-        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
-            }
-            Text(photo.name, color = Color.White, maxLines = 1)
+            AsyncImage(
+                photo.uri,
+                contentDescription = photo.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().transformable(gesture)
+            )
         }
     }
 }
@@ -203,7 +366,7 @@ private fun hasPhotoPermission(context: Context): Boolean {
     }
 }
 
-private data class PhotoItem(val id: Long, val uri: android.net.Uri, val name: String, val album: String)
+private data class PhotoItem(val id: Long, val uri: Uri, val name: String, val album: String)
 
 private object PhotoRepository {
     fun load(resolver: ContentResolver): List<PhotoItem> {
@@ -213,8 +376,8 @@ private object PhotoRepository {
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_ADDED
         )
-        val sort = "COALESCE(NULLIF(" + MediaStore.Images.Media.DATE_TAKEN + ", 0), " +
-            MediaStore.Images.Media.DATE_ADDED + " * 1000) DESC, " + MediaStore.Images.Media._ID + " DESC"
+        val sort = "COALESCE(NULLIF(${MediaStore.Images.Media.DATE_TAKEN}, 0), " +
+            "${MediaStore.Images.Media.DATE_ADDED} * 1000) DESC, ${MediaStore.Images.Media._ID} DESC"
         return runCatching {
             resolver.query(collection, columns, null, null, sort)?.use { cursor ->
                 buildList {
