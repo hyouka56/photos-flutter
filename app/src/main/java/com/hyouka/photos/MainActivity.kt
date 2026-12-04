@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -55,6 +56,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -278,6 +280,19 @@ private fun PhotosRoot() {
 private fun PhotoViewer(photos: List<PhotoItem>, initialIndex: Int, onClose: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
     var zoomed by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+
+    LaunchedEffect(showControls, pagerState.currentPage) {
+        if (showControls) {
+            delay(2_000)
+            showControls = false
+        }
+    }
+    LaunchedEffect(pagerState.currentPage) {
+        zoomed = false
+        showControls = true
+    }
+
     BackHandler(onBack = onClose)
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
@@ -285,32 +300,42 @@ private fun PhotoViewer(photos: List<PhotoItem>, initialIndex: Int, onClose: () 
             modifier = Modifier.fillMaxSize(),
             userScrollEnabled = !zoomed
         ) { page ->
-            ZoomablePhoto(photos[page], onZoomChanged = { zoomed = it })
+            ZoomablePhoto(
+                photo = photos[page],
+                onZoomChanged = { zoomed = it },
+                onTap = { showControls = !showControls }
+            )
         }
-        Row(
-            Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+        if (showControls) {
+            Row(
+                Modifier.align(Alignment.TopStart).fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Text(
+                    photos.getOrNull(pagerState.currentPage)?.name.orEmpty(),
+                    color = Color.White,
+                    maxLines = 1
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${pagerState.currentPage + 1} / ${photos.size}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
-            Text(
-                photos.getOrNull(pagerState.currentPage)?.name.orEmpty(),
-                color = Color.White,
-                maxLines = 1
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${pagerState.currentPage + 1} / ${photos.size}",
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium
-            )
         }
     }
 }
 
 @Composable
-private fun ZoomablePhoto(photo: PhotoItem, onZoomChanged: (Boolean) -> Unit) {
+private fun ZoomablePhoto(
+    photo: PhotoItem,
+    onZoomChanged: (Boolean) -> Unit,
+    onTap: () -> Unit
+) {
     val context = LocalContext.current
     var bitmap by remember(photo.id) { mutableStateOf<Bitmap?>(null) }
     var scale by remember(photo.id) { mutableFloatStateOf(1f) }
@@ -318,8 +343,13 @@ private fun ZoomablePhoto(photo: PhotoItem, onZoomChanged: (Boolean) -> Unit) {
     var y by remember(photo.id) { mutableFloatStateOf(0f) }
     val gesture = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
-        x += pan.x
-        y += pan.y
+        if (scale > 1.02f) {
+            x += pan.x
+            y += pan.y
+        } else {
+            x = 0f
+            y = 0f
+        }
         onZoomChanged(scale > 1.02f)
     }
     LaunchedEffect(photo.id) {
@@ -333,21 +363,41 @@ private fun ZoomablePhoto(photo: PhotoItem, onZoomChanged: (Boolean) -> Unit) {
     }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val image = bitmap
+        val imageModifier = Modifier
+            .fillMaxSize()
+            .pointerInput(photo.id) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        scale = if (scale > 1.02f) 1f else 2.5f
+                        if (scale <= 1.02f) {
+                            x = 0f
+                            y = 0f
+                        }
+                        onZoomChanged(scale > 1.02f)
+                    }
+                )
+            }
+            .then(if (scale > 1.02f) Modifier.transformable(gesture) else Modifier)
+            .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = x,
+                translationY = y
+            )
         if (image != null) {
             Image(
                 image.asImageBitmap(),
                 contentDescription = photo.name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().transformable(gesture).graphicsLayer(
-                    scaleX = scale, scaleY = scale, translationX = x, translationY = y
-                )
+                modifier = imageModifier
             )
         } else {
             AsyncImage(
                 photo.uri,
                 contentDescription = photo.name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().transformable(gesture)
+                modifier = imageModifier
             )
         }
     }
