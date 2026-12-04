@@ -21,8 +21,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -42,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -340,17 +340,6 @@ private fun ZoomablePhoto(
     var scale by remember(photo.id) { mutableFloatStateOf(1f) }
     var x by remember(photo.id) { mutableFloatStateOf(0f) }
     var y by remember(photo.id) { mutableFloatStateOf(0f) }
-    val gesture = rememberTransformableState { zoom, pan, _ ->
-        scale = (scale * zoom).coerceIn(1f, 6f)
-        if (scale > 1.02f) {
-            x += pan.x
-            y += pan.y
-        } else {
-            x = 0f
-            y = 0f
-        }
-        onZoomChanged(scale > 1.02f)
-    }
     LaunchedEffect(photo.id) {
         val bytes = withContext(Dispatchers.IO) {
             runCatching { context.contentResolver.openInputStream(photo.uri)?.use { it.readBytes() } }.getOrNull()
@@ -364,6 +353,56 @@ private fun ZoomablePhoto(
         val image = bitmap
         val imageModifier = Modifier
             .fillMaxSize()
+            .pointerInput(photo.id) {
+                awaitEachGesture {
+                    var previousDistance = 0f
+                    var previousCentroid: Offset? = null
+                    var previousSinglePosition: Offset? = null
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointers = event.changes.filter { it.pressed }
+                        if (pointers.size >= 2) {
+                            val first = pointers[0].position
+                            val second = pointers[1].position
+                            val distance = (first - second).getDistance()
+                            val centroid = (first + second) / 2f
+                            if (previousDistance > 0f && distance > 0f) {
+                                scale = (scale * (distance / previousDistance)).coerceIn(1f, 6f)
+                                previousCentroid?.let { previous ->
+                                    if (scale > 1.02f) {
+                                        x += centroid.x - previous.x
+                                        y += centroid.y - previous.y
+                                    }
+                                }
+                                if (scale <= 1.02f) {
+                                    x = 0f
+                                    y = 0f
+                                }
+                                onZoomChanged(scale > 1.02f)
+                            }
+                            previousDistance = distance
+                            previousCentroid = centroid
+                            previousSinglePosition = null
+                            pointers.forEach { it.consume() }
+                        } else {
+                            previousDistance = 0f
+                            previousCentroid = null
+                            if (pointers.size == 1 && scale > 1.02f) {
+                                val pointer = pointers.first()
+                                previousSinglePosition?.let { previous ->
+                                    val delta = pointer.position - previous
+                                    x += delta.x
+                                    y += delta.y
+                                    pointer.consume()
+                                }
+                                previousSinglePosition = pointer.position
+                            } else {
+                                previousSinglePosition = null
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
             .combinedClickable(
                 onClick = onTap,
                 onDoubleClick = {
@@ -375,7 +414,6 @@ private fun ZoomablePhoto(
                     onZoomChanged(scale > 1.02f)
                 }
             )
-            .then(if (scale > 1.02f) Modifier.transformable(gesture) else Modifier)
             .graphicsLayer(
                 scaleX = scale,
                 scaleY = scale,
