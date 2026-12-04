@@ -1,129 +1,82 @@
-name: Build Photos APK
-
+name: Android Kotlin + Rust
 on:
   push:
-    branches: [main]
+    branches: [main, native-kotlin-rust]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04
+  android:
+    runs-on: ubuntu-latest
     steps:
-      - name: Configure Git defaults
-        run: git config --global init.defaultBranch main
+      - uses: actions/checkout@v4
 
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/setup-java@v5
         with:
-          channel: stable
-          cache: true
+          distribution: temurin
+          java-version: '17'
 
-      - name: Generate Android platform files
-        run: flutter create . --platforms=android --project-name photos --org com.hyouka
-
-      - name: Configure offline photo access and launcher icon
-        run: python3 tool/configure_android.py
-
-      - name: Format Dart source
-        run: |
-          dart format lib test
-          dart format --output=none --set-exit-if-changed lib test
-
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Avoid Flutter 3.47 false-positive for photo_manager built-in Kotlin
-        run: python3 tool/patch_photo_manager_kgp_warning.py
-
-      # Keep the exact resolved versions available briefly for dependency security audits.
-      - name: Upload resolved Pub lockfile for audits
-        uses: actions/upload-artifact@v6
-        with:
-          name: photos-pub-dependency-lock
-          path: pubspec.lock
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Analyze
-        run: flutter analyze --fatal-infos
-
-      - name: Test
-        run: flutter test
-
-      - name: Verify manifest, icon, and privacy
+      - name: Install Android SDK components
+        shell: bash
         run: |
           set -euo pipefail
-          grep -q 'android:label="Photos"' android/app/src/main/AndroidManifest.xml
-          grep -q 'android:icon="@drawable/photos_icon"' android/app/src/main/AndroidManifest.xml
-          if [ -f android/app/build.gradle.kts ]; then
-            GRADLE_FILE=android/app/build.gradle.kts
-            grep -Fq 'abiFilters += listOf("arm64-v8a")' "$GRADLE_FILE"
-          elif [ -f android/app/build.gradle ]; then
-            GRADLE_FILE=android/app/build.gradle
-            grep -Fq 'abiFilters "arm64-v8a"' "$GRADLE_FILE"
-          else
-            echo 'Android Gradle file not found.'
-            exit 1
-          fi
-          grep -Fq 'lib/armeabi-v7a/**' "$GRADLE_FILE"
-          grep -Fq 'lib/x86/**' "$GRADLE_FILE"
-          grep -Fq 'lib/x86_64/**' "$GRADLE_FILE"
-          grep -q 'android.permission.READ_MEDIA_IMAGES' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.READ_MEDIA_VIDEO' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.READ_MEDIA_VISUAL_USER_SELECTED' android/app/src/main/AndroidManifest.xml
-          test -f android/app/src/main/res/drawable/photos_icon.xml
-          test -f android/app/src/main/res/drawable/launch_background.xml
-          grep -Fq '#FF000000' android/app/src/main/res/drawable/launch_background.xml
-          if [ -f android/app/src/main/res/values-v31/styles.xml ]; then
-            grep -Fq 'android:windowSplashScreenBackground' android/app/src/main/res/values-v31/styles.xml
-            grep -Fq '#FF000000' android/app/src/main/res/values-v31/styles.xml
-          fi
-          grep -q 'android:fillColor="#000000"' android/app/src/main/res/drawable/photos_icon.xml
-          grep -q 'android:fillColor="#FFFFFF"' android/app/src/main/res/drawable/photos_icon.xml
-          test -f android/app/src/main/kotlin/com/hyouka/photos/MainActivity.kt
-          grep -Fq 'MediaStore.createDeleteRequest' android/app/src/main/kotlin/com/hyouka/photos/MainActivity.kt
-          grep -Fq 'photos/permanent_delete' lib/photo_library.dart
-          python3 -c "import xml.etree.ElementTree as ET; ET.parse('android/app/src/main/res/drawable/photos_icon.xml')"
-          if grep -R 'android.permission.INTERNET' android/app/src/main; then
-            echo 'Internet permission found; this app is designed to work only with on-device photos.'
-            exit 1
-          fi
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort | tail -n 1)"
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Build release APK (arm64-v8a only)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
 
-      - name: Verify APK architecture
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Configure release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        shell: bash
         run: |
           set -euo pipefail
-          APK_DIR=build/app/outputs/flutter-apk
-          APK_COUNT=$(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' | wc -l)
-          if [ "$APK_COUNT" -ne 1 ]; then
-            echo "Expected exactly one release APK in $APK_DIR; found $APK_COUNT."
-            find "$APK_DIR" -maxdepth 1 -type f -print || true
-            exit 1
-          fi
-          APK=$(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print -quit)
-          echo "Verified APK path: $APK"
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          unzip -l "$APK" > apk-contents.txt
-          grep -q 'lib/arm64-v8a/' apk-contents.txt
-          if grep -Eq 'lib/(armeabi-v7a|x86|x86_64)/' apk-contents.txt; then
-            echo 'Unexpected non-arm64 ABI in APK.'
-            grep -E 'lib/(armeabi-v7a|x86|x86_64)/' apk-contents.txt
-            exit 1
-          fi
-          ls -lh "$APK"
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          KEYSTORE_PATH="$RUNNER_TEMP/photos-release-key.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v6
+      - name: Build, lint, and test
+        run: gradle testDebugUnitTest lintRelease assembleRelease --stacktrace
+
+      - name: Verify signed ARM64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libphotos_native.so'
+          if unzip -Z1 "$APK" | grep -Eq '^lib/(armeabi-v7a|x86|x86_64)/libphotos_native\.so$'; then
+            echo "Rust JNI library was packaged for an unexpected ABI"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: photos-apk-arm64-v8a
-          path: build/app/outputs/flutter-apk/*.apk
+          name: photos-kotlin-rust-arm64-signed
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
