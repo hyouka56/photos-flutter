@@ -5,7 +5,10 @@ android {
  defaultConfig { applicationId = "com.hyouka.photos"; minSdk = 23; targetSdk = 35; versionCode = 2; versionName = "2.0.0" }
  buildTypes { release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }; debug { applicationIdSuffix = ".debug" } }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
- kotlinOptions { jvmTarget = "17" }
+ kotlinOptions {
+   jvmTarget = "17"
+   freeCompilerArgs += "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api"
+ }
  buildFeatures { compose = true }
  packaging { jniLibs { useLegacyPackaging = false } }
 }
@@ -22,6 +25,7 @@ dependencies {
 }
 tasks.register<Exec>("buildRust") {
  group = "build"; workingDir(rootProject.file("native"))
- commandLine("cargo", "ndk", "-t", "arm64-v8a", "-p", "23", "--out-dir", project.layout.projectDirectory.dir("src/main/jniLibs").asFile.absolutePath, "build", "--release")
+ commandLine("cargo", "ndk", "-t", "arm64-v8a", "-p", "23", "--out-dir",
+   project.layout.projectDirectory.dir("src/main/jniLibs").asFile.absolutePath, "build", "--release")
 }
 tasks.named("preBuild").configure { dependsOn("buildRust") }
