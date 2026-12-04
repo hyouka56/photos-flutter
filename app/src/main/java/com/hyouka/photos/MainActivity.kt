@@ -23,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -46,7 +45,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -366,19 +364,17 @@ private fun ZoomablePhoto(
         val image = bitmap
         val imageModifier = Modifier
             .fillMaxSize()
-            .pointerInput(photo.id) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = {
-                        scale = if (scale > 1.02f) 1f else 2.5f
-                        if (scale <= 1.02f) {
-                            x = 0f
-                            y = 0f
-                        }
-                        onZoomChanged(scale > 1.02f)
+            .combinedClickable(
+                onClick = onTap,
+                onDoubleClick = {
+                    scale = if (scale > 1.02f) 1f else 2.5f
+                    if (scale <= 1.02f) {
+                        x = 0f
+                        y = 0f
                     }
-                )
-            }
+                    onZoomChanged(scale > 1.02f)
+                }
+            )
             .then(if (scale > 1.02f) Modifier.transformable(gesture) else Modifier)
             .graphicsLayer(
                 scaleX = scale,
