@@ -19,8 +19,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # The hosted runner already has Android command-line tools and accepted licenses.
-      # Install only current SDK components; the legacy "tools" package is removed.
       - name: Install Android SDK components
         shell: bash
         run: |
@@ -43,18 +41,35 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build, lint, and test
-        run: gradle testDebugUnitTest lintRelease assembleRelease --stacktrace
-
-      - name: Verify ARM64 native library
+      - name: Configure release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         shell: bash
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/release/app-release-unsigned.apk
-          test -f "$APK"
-          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libphotos_native.so'
-          # AndroidX dependencies may package their own native libraries for other ABIs.
-          # Verify that this project's Rust JNI library is ARM64-only, not every .so in the APK.
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          KEYSTORE_PATH="$RUNNER_TEMP/photos-release-key.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+
+      - name: Build, lint, and test
+        run: gradle testDebugUnitTest lintRelease assembleRelease --stacktrace
+
+      - name: Verify signed ARM64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libphotos_native.so'
           if unzip -Z1 "$APK" | grep -Eq '^lib/(armeabi-v7a|x86|x86_64)/libphotos_native\.so$'; then
             echo "Rust JNI library was packaged for an unexpected ABI"
             exit 1
@@ -62,6 +77,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: photos-kotlin-rust-arm64
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          name: photos-kotlin-rust-arm64-signed
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
