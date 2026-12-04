@@ -4,36 +4,66 @@ on:
     branches: [main, native-kotlin-rust]
   pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
-        run: sdkmanager 'ndk;27.2.12479018'
-      - name: Export NDK path
-        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-linux-android }
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub-hosted runners already include Android command-line tools.
+      # Do not ask sdkmanager to install the removed legacy "tools" package.
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort | tail -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
-      - name: Build and test
-        run: gradle testDebugUnitTest lintRelease assembleRelease
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build, lint, and test
+        run: gradle testDebugUnitTest lintRelease assembleRelease --stacktrace
+
       - name: Verify ARM64 native library
+        shell: bash
         run: |
-          APK=app/build/outputs/apk/release/app-release.apk
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
           test -f "$APK"
-          unzip -l "$APK" | grep 'lib/arm64-v8a/libphotos_native.so'
-          if unzip -l "$APK" | grep -E 'lib/(armeabi-v7a|x86|x86_64)/'; then exit 1; fi
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libphotos_native.so'
+          if unzip -l "$APK" | grep -Eq 'lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "Unexpected non-ARM64 native ABI found"
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: photos-kotlin-rust-arm64
-          path: app/build/outputs/apk/release/app-release.apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
