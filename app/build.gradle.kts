@@ -25,7 +25,7 @@ dependencies {
 }
 tasks.register<Exec>("buildRust") {
  group = "build"; workingDir(rootProject.file("native"))
- commandLine("cargo", "ndk", "-t", "arm64-v8a", "-p", "23", "--out-dir",
+ commandLine("cargo", "ndk", "-t", "arm64-v8a", "-P", "23", "-o",
    project.layout.projectDirectory.dir("src/main/jniLibs").asFile.absolutePath, "build", "--release")
 }
 tasks.named("preBuild").configure { dependsOn("buildRust") }
