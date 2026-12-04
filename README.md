@@ -1,37 +1,30 @@
-# Photos (Flutter)
+# Photos — Kotlin + Rust
 
-A local-first photo gallery for Android built with Flutter. Photos remain in the device's own media library; the app does not upload pictures or require Internet permission.
+Offline-first Android photo gallery. UI and Android platform integration use native Kotlin and Jetpack Compose. CPU-intensive image decoding and thumbnail resizing run in Rust through JNI.
 
 ## Features
+- Three-column local photo grid and device albums.
+- Newest-first order: capture timestamp, fallback media-added timestamp, then media ID.
+- Full-screen viewer with pinch-to-zoom.
+- Rust-based image decoding and thumbnail resizing.
+- Android 14+ selected-photo access.
+- Offline privacy: no Internet permission, upload, analytics, or tracking.
+- ARM64 release APK from GitHub Actions.
 
-- Three-column photo grid with paginated thumbnail loading.
-- Device albums/folders, including an All Photos view.
-- Immersive full-screen photo viewing with pinch-to-zoom and auto-hiding controls.
-- Android permission handling, including limited photo selection where supported.
-- Dark interface and a Flutter Foundry-generated camera icon.
-- GitHub Actions checks formatting, analysis, widget tests, Android manifest/privacy, and builds an **arm64-v8a** release APK.
+## Architecture
+- Kotlin: lifecycle, permissions, MediaStore, albums, UI and viewer.
+- Rust/JNI: CPU-heavy image decoding and resizing in native/src/lib.rs.
+- MediaStore: local photo and album source of truth.
+
+MediaStore and permission operations remain Kotlin because they are Android framework APIs; image processing runs in Rust.
 
 ## Build
+Install JDK 17+, Android SDK/build tools, Android NDK, Rust, and cargo-ndk. Configure ANDROID_HOME and ANDROID_NDK_HOME, then run `cargo install cargo-ndk --locked` and `gradle assembleRelease`. Gradle's preBuild task compiles Rust automatically.
 
-Install Flutter stable and Android build tools, then run:
+APK: `app/build/outputs/apk/release/app-release.apk`.
 
-```sh
-flutter pub get
-dart format lib test
-flutter analyze --fatal-infos
-flutter test
-flutter create . --platforms=android --project-name photos --org com.hyouka
-python3 tool/configure_android.py
-flutter build apk --release --target-platform android-arm64
-```
-
-The APK is written under build/app/outputs/flutter-apk/ (Flutter may name a single-ABI build app-arm64-v8a-release.apk). GitHub Actions detects the actual output, verifies that it contains the arm64-v8a ABI only, and publishes it under the photos-apk-arm64-v8a artifact.
+## CI
+GitHub Actions installs Java, Android SDK/NDK, Rust and cargo-ndk; it runs unit tests, lint and release build, then verifies the ARM64 JNI library is packaged.
 
 ## Privacy
-
-The gallery reads images from the device only. No remote image service, analytics SDK, tracking SDK, or Internet permission is included.
-
-## Main packages
-
-- `photo_manager` — on-device image-library access and albums.
-- `photo_manager_image_provider` — cached Flutter image providers for photo thumbnails.
+Photos are read from the device media library only. No network permission is requested and photos are never uploaded.
