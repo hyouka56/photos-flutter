@@ -53,8 +53,10 @@ jobs:
           APK=app/build/outputs/apk/release/app-release-unsigned.apk
           test -f "$APK"
           unzip -l "$APK" | grep -E 'lib/arm64-v8a/libphotos_native.so'
-          if unzip -l "$APK" | grep -Eq 'lib/(armeabi-v7a|x86|x86_64)/'; then
-            echo "Unexpected non-ARM64 native ABI found"
+          # AndroidX dependencies may package their own native libraries for other ABIs.
+          # Verify that this project's Rust JNI library is ARM64-only, not every .so in the APK.
+          if unzip -Z1 "$APK" | grep -Eq '^lib/(armeabi-v7a|x86|x86_64)/libphotos_native\.so$'; then
+            echo "Rust JNI library was packaged for an unexpected ABI"
             exit 1
           fi
 
